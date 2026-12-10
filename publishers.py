@@ -15,6 +15,11 @@ import requests
 ISRAEL = ZoneInfo("Asia/Jerusalem")
 TIMEOUT = (6, 12)
 ARTICLE_SCAN_LIMIT = 6
+BROWSER_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    "Accept-Language": "he-IL,he;q=0.9,en-US;q=0.8,en;q=0.7",
+    "Referer": "https://www.google.com/",
+}
 SPONSORED = re.compile(
     r"(?<!\w)(?:תוכן\s+(?:ממומן|שיווקי|פרסומי)|כתבה\s+(?:ממומנת|שיווקית|פרסומית)|"
     r"(?:בשיתוף|בחסות|במימון)(?=\s)|ממומ(?:ן|נת|נים|נות)|פרסומת|פרסומי(?:ת)?|שיווקי(?:ת)?|מודעה|"
@@ -105,10 +110,11 @@ def canonical_url(source, base, link):
 
 
 def fetch(source, url, accept="text/html, */*"):
+    headers = {**BROWSER_HEADERS, "Accept": accept}
     for _ in range(5):
         if not publisher_url(source, url):
             raise ValueError("publisher redirected to a different domain")
-        response = requests.get(url, headers={"Accept": accept}, timeout=TIMEOUT, allow_redirects=False)
+        response = requests.get(url, headers=headers, timeout=TIMEOUT, allow_redirects=False)
         if response.is_redirect:
             url = urljoin(url, response.headers["Location"])
             continue
@@ -246,6 +252,8 @@ def inspect_article(source, story):
         return None, prefiltered
     if any(STANDALONE_DISCLOSURE.search(line) for line in story.body.splitlines()[:8]):
         return None, "sponsored"
+    if story.body and len(story.body) >= 120 and source["id"] == "bhol":
+        return story, ""
     urls = [story.url]
     if source["id"] == "n12" and urlsplit(story.url).hostname == "www.mako.co.il":
         urls.append(story.url.replace("https://www.mako.co.il/", "https://mobile.mako.co.il/", 1))
