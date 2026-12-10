@@ -1,5 +1,5 @@
 {
-  "yemot_root": "3",
+  "yemot_root": "3/1",
   "poll_seconds": 30,
   "max_queue_size": 10,
   "max_uploads_24h": 18,
@@ -10,25 +10,9 @@
   "retry_fairness_after": 3,
   "sources": [
     {
-      "id": "israelhayom",
-      "name": "ישראל היום",
-      "extension": 6,
-      "hosts": [
-        "www.israelhayom.co.il",
-        "israelhayom.co.il"
-      ],
-      "article_path": "^/news/(?:[^/]+/)*(?:article/)?[0-9]+/?$",
-      "listings": [
-        {
-          "kind": "html",
-          "url": "https://www.israelhayom.co.il/news"
-        }
-      ]
-    },
-    {
       "id": "walla",
       "name": "וואלה",
-      "extension": 7,
+      "extension": 6,
       "hosts": [
         "www.walla.co.il",
         "news.walla.co.il",
@@ -39,6 +23,22 @@
         {
           "kind": "html",
           "url": "https://www.walla.co.il/news"
+        }
+      ]
+    },
+    {
+      "id": "israelhayom",
+      "name": "ישראל היום",
+      "extension": 7,
+      "hosts": [
+        "www.israelhayom.co.il",
+        "israelhayom.co.il"
+      ],
+      "article_path": "^/news/(?:[^/]+/)*(?:article/)?[0-9]+/?$",
+      "listings": [
+        {
+          "kind": "html",
+          "url": "https://www.israelhayom.co.il/news"
         }
       ]
     },
@@ -73,12 +73,8 @@
       "article_path": "^/news/[0-9]+/?$",
       "listings": [
         {
-          "kind": "html",
-          "url": "https://www.bhol.co.il/archive"
-        },
-        {
-          "kind": "html",
-          "url": "https://www.bhol.co.il/categories/1072/categories/1082"
+          "kind": "rss",
+          "url": "https://www.bhol.co.il/feed"
         }
       ]
     }
