@@ -34,6 +34,7 @@ YEMOT_LIST_URL = f"{YEMOT_API}/GetFilesList"
 YEMOT_DEL_URL = f"{YEMOT_API}/DeleteFile"
 app = Flask(__name__)
 
+
 def config():
     with (HERE / "config.json").open(encoding="utf-8") as handle:
         settings = json.load(handle)
@@ -291,7 +292,7 @@ class Yemot:
                 f["name"] for f in files
                 if isinstance(f, dict) and str(f.get("name", "")).lower().endswith((".wav", ".mp3"))
             ]
-            audio_files.sort(reverse=True)
+            audio_files.sort()
             if len(audio_files) >= max_files:
                 to_delete = len(audio_files) - max_files + 1
                 deleted = 0
@@ -397,7 +398,8 @@ def publish_step(settings, state, state_path, yemot):
             LOG.info("  Article body: [%s] (%s chars)", name, len(body))
             with tempfile.TemporaryDirectory(prefix="israel-news-", ignore_cleanup_errors=True) as folder:
                 file = Path(folder) / "news.wav"
-                if not generate_structured_audio(body, str(file), folder) or not file.is_file():
+                spoken_text = f"{item['title']}.\n{body}"
+                if not generate_structured_audio(spoken_text, str(file), folder) or not file.is_file():
                     raise RuntimeError("Audio generation failed")
                 LOG.info("  Audio ready: [%s] (%.1fs since start)", name, time.monotonic() - started)
                 if DRY_RUN:
