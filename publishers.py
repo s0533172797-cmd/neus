@@ -157,6 +157,7 @@ def _http_get(url, headers, impersonate="chrome"):
 
 def fetch(source, url, accept="text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"):
     last_exc = None
+    direct_reader = source["id"] in ("israelhayom", "bhol")
     profiles = IMPERSONATE_PROFILES if source["id"] == "kan11" else ("chrome",)
     for attempt_idx, profile in enumerate(profiles):
         current_url = url
@@ -169,7 +170,13 @@ def fetch(source, url, accept="text/html,application/xhtml+xml,application/xml;q
                     "Accept": accept,
                     "Referer": f"https://{source['hosts'][0]}/",
                 }
-                response = _http_get(current_url, headers, impersonate=profile)
+                if direct_reader:
+                    response = requests.get(current_url, headers={
+                        **DEFAULT_HEADERS, "Accept": accept,
+                        "User-Agent": "YemotNewsReader/1.0 (RSS reader)",
+                    }, timeout=TIMEOUT, allow_redirects=False)
+                else:
+                    response = _http_get(current_url, headers, impersonate=profile)
                 if 300 <= response.status_code < 400 and response.headers.get("Location"):
                     current_url = urljoin(current_url, response.headers["Location"])
                     continue
@@ -320,7 +327,11 @@ def c14_social_stories(response):
 def read_listing(source):
     errors = []
     combined = {}
-    for listing in source["listings"]:
+    listings = source["listings"]
+    if source["id"] in ("israelhayom", "bhol"):
+        # Prefer published RSS over crawling archive or category pages.
+        listings = sorted(listings, key=lambda entry: entry["kind"] != "rss")
+    for listing in listings:
         try:
             kind = listing["kind"]
             accept = "application/rss+xml, application/xml, text/xml, */*" if kind in ("rss", "sitemap") else "text/html, */*"
@@ -344,6 +355,9 @@ def read_listing(source):
             resp = getattr(exc, "response", None)
             status = getattr(resp, "status_code", None)
             errors.append(f"{urlsplit(listing['url']).hostname}{urlsplit(listing['url']).path}: {status or type(exc).__name__}")
+            if source["id"] in ("israelhayom", "bhol") and status in (403, 429):
+                # Do not repeatedly request other endpoints after access denial.
+                break
     return [], "; ".join(errors), ""
 
 
