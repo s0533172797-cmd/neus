@@ -10,26 +10,18 @@
   "retry_fairness_after": 3,
   "sources": [
     {
-      "id": "israelhayom",
-      "name": "ישראל היום",
+      "id": "srugim",
+      "name": "סרוגים",
       "extension": 6,
       "hosts": [
-        "www.israelhayom.co.il",
-        "israelhayom.co.il"
+        "www.srugim.co.il",
+        "srugim.co.il"
       ],
-      "article_path": "^/news/(?:[^/]+/)*(?:article/)?[0-9]+/?$",
+      "article_path": "^/[0-9]+-[^/]+/?$",
       "listings": [
         {
           "kind": "rss",
-          "url": "https://www.israelhayom.co.il/rss.xml"
-        },
-        {
-          "kind": "html",
-          "url": "https://www.israelhayom.co.il/news"
-        },
-        {
-          "kind": "html",
-          "url": "https://www.israelhayom.co.il/news/local"
+          "url": "https://www.srugim.co.il/feed"
         }
       ]
     },
@@ -75,30 +67,18 @@
       ]
     },
     {
-      "id": "bhol",
-      "name": "בחדרי חרדים",
+      "id": "hmnews",
+      "name": "המחדש",
       "extension": 9,
       "hosts": [
-        "www.bhol.co.il",
-        "bhol.co.il"
+        "hm-news.co.il",
+        "www.hm-news.co.il"
       ],
-      "article_path": "^/news/[0-9]+/?$",
+      "article_path": "^/[0-9]+/?$",
       "listings": [
         {
-          "kind": "html",
-          "url": "https://www.bhol.co.il/archive"
-        },
-        {
           "kind": "rss",
-          "url": "https://www.bhol.co.il/feed"
-        },
-        {
-          "kind": "html",
-          "url": "https://www.bhol.co.il/categories/1072/1074"
-        },
-        {
-          "kind": "html",
-          "url": "https://www.bhol.co.il/"
+          "url": "https://hm-news.co.il/feed/"
         }
       ]
     }
