@@ -142,6 +142,7 @@ def scan_listing(source, settings, seen, initialized, now):
             reasons[why] += 1
             continue
         if len(to_inspect) >= ARTICLE_SCAN_LIMIT:
+            reasons["scan-cap"] += 1
             break
         to_inspect.append(story)
 
@@ -673,6 +674,8 @@ def publish_step(settings, state, state_path, yemot, prefetch=None, *, startup_i
                 if reason in ("unavailable", "body-unavailable"):
                     raise RuntimeError(f"Could not extract a full article ({reason})")
                 LOG.info("  [%s] Skipped %s", name, reason)
+                outcome = "filtered"
+                item["filter_reason"] = reason
             else:
                 body = article.body
                 item["body"] = body
@@ -713,7 +716,7 @@ def publish_step(settings, state, state_path, yemot, prefetch=None, *, startup_i
                     state.update(tts_resume_at=now + pause, tts_rate_limit_count=consecutive)
                 delay = max(delay, pause)
                 LOG.warning("Google gTTS returned HTTP 429. Pausing speech for %ss across all sources.", pause)
-            item.update(attempts=attempts, retry_after=now + delay, is_retry=False)
+            item.update(attempts=attempts, retry_after=now + delay, is_retry=False, last_error=type(exc).__name__)
             if startup:
                 pending = state["queue"] + state["retry_queue"]
                 if state["in_flight"]:
