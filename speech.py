@@ -24,6 +24,9 @@ from gtts.tts import gTTSError
 logger = logging.getLogger(__name__)
 SPEECH_SPEED = 1.3529
 LINE_PAUSE_SECONDS = 0.35
+PCM_RATE = 24000
+EDGE_KEEP_SECONDS = 0.020
+EDGE_RMS_THRESHOLD = 20  # About -64 dBFS; trim only nearly silent fragment edges.
 TTS_SEGMENT_CHARS = 100
 TTS_PUNCTUATION_WINDOW = 20
 PROGRESS_INTERVAL_SECONDS = 10
@@ -356,19 +359,62 @@ def soften_phone_audio(output_file):
         result.setparams(params)
         result.writeframes(samples.tobytes())
 
-def ensure_silence_file(silence_path, duration=LINE_PAUSE_SECONDS):
-    if os.path.exists(silence_path) and os.path.getsize(silence_path) > 0:
-        return
+def _decode_fragment(audio):
+    """Decode separately so MP3 container padding/durations cannot create extra gaps."""
     try:
-        subprocess.run(
-            ["ffmpeg", "-y", "-f", "lavfi", "-i", "anullsrc=r=24000:cl=mono", "-t", str(duration), "-q:a", "9", "-acodec", "libmp3lame", silence_path],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+        result = subprocess.run(
+            ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", "pipe:0",
+             "-vn", "-ar", str(PCM_RATE), "-ac", "1", "-f", "s16le", "pipe:1"],
+            input=audio, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             timeout=20,
         )
-    except subprocess.TimeoutExpired as exc:
-        raise RuntimeError("FFmpeg timed out while creating silence file") from exc
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("FFmpeg segment decoding timed out") from None
+    except subprocess.CalledProcessError:
+        raise RuntimeError("FFmpeg segment decoding failed") from None
+    if not result.stdout or len(result.stdout) % 2:
+        raise RuntimeError("Unusable TTS segment audio")
+    samples = array("h")
+    samples.frombytes(result.stdout)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    return samples
+
+
+def _trim_fragment_edges(samples):
+    """Remove only near-silence at artificial fragment edges, never internal pauses."""
+    block = PCM_RATE // 200  # 5ms
+    quiet = lambda start, end: sum(x*x for x in samples[start:end]) < (end-start) * EDGE_RMS_THRESHOLD**2
+    left, right = 0, len(samples)
+    while left < right and quiet(left, min(left + block, right)):
+        left = min(left + block, right)
+    if left == right:
+        raise RuntimeError("Silent TTS fragment")
+    while right > left and quiet(max(left, right - block), right):
+        right = max(left, right - block)
+    keep = round(PCM_RATE * EDGE_KEEP_SECONDS)
+    return samples[max(0, left - keep):min(len(samples), right + keep)]
+
+
+def _boundary_pause(text, paragraph_end):
+    """Reintroduce only deliberate punctuation/paragraph timing between fragments."""
+    tail = text.rstrip()
+    # An extracted line can be a soft-wrap or inline formatting break, not a
+    # true paragraph. Pause longer only at sentence punctuation.
+    if paragraph_end and tail.endswith((".", "!", "?")):
+        return LINE_PAUSE_SECONDS
+    if tail.endswith((".", "!", "?")):
+        return 0.22
+    if tail.endswith((",", ";", ":")):
+        return 0.11
+    return 0.040 if paragraph_end else 0.020  # Soft-wrap/word boundary.
+
+
+def _write_samples(handle, samples):
+    if sys.byteorder != "little":
+        samples.byteswap()
+    handle.writeframesraw(samples.tobytes())
+
 
 TTS_RATE_LIMIT_GAP_SECONDS = 0.6
 _tts_request_slots = BoundedSemaphore(2)
@@ -413,10 +459,17 @@ def _wait_for_tts_turn():
 @lru_cache(maxsize=96)
 def _fetch_speech_mp3(text):
     global _tts_resume_at, _tts_request_gap
-    tts = gTTS(text=text, lang="iw", timeout=(10, 60), tokenizer_func=split_text_by_punctuation)
+    # clean_for_tts already normalizes punctuation, dates and acronyms.
+    # Avoid gTTS re-expanding text beyond the 100-character fragment, which
+    # would produce hidden MP3 subfragments with untreated boundary padding.
+    tts = gTTS(text=text, lang="iw", timeout=(10, 60),
+               pre_processor_funcs=[], tokenizer_func=split_text_by_punctuation)
+    bodies = tts.get_bodies()
+    if len(bodies) != 1:
+        raise RuntimeError("TTS fragment exceeds one synthesis request")
     audio = bytearray()
     with closing(tts.stream()) as stream:
-        for _ in tts.get_bodies():
+        for _ in bodies:
             with _tts_request_slots:
                 _wait_for_tts_turn()
                 try:
@@ -470,36 +523,41 @@ def generate_structured_audio(text, output_file, workdir, *, parallel=False):
         logger.warning("  -> No readable text (Hebrew/English) found after cleaning. Skipping.")
         return False
 
-    temp_files = []
-    concat_entries = []
-    silence_file = os.path.join(workdir, "line_silence.mp3")
+    # Write a single continuous PCM stream. gTTS's 100-character API limit
+    # still determines synthesis fragments, but no fragment's encoder padding is
+    # concatenated directly into the finished call audio.
+    pcm_file = os.path.join(workdir, "continuous_news.wav")
+    encoded_file = os.path.join(workdir, "encoded_news.wav")
     total = len(chunks)
 
     try:
         with log_while_waiting(f"Google TTS synthesis ({total} segments)"):
             last_progress = time.monotonic()
-            for number, audio in enumerate(_render_segments(chunks, parallel), start=1):
-                if number == 1 or time.monotonic() - last_progress >= PROGRESS_INTERVAL_SECONDS:
-                    logger.info("Google TTS: received segment %d/%d", number, total)
-                    last_progress = time.monotonic()
-                seg_file = os.path.join(workdir, f"segment_{number}.mp3")
-                temp_files.append(seg_file)
-                with open(seg_file, "wb") as handle:
-                    handle.write(audio)
-                concat_entries.append(seg_file)
-                if number < total and number in paragraph_ends:
-                    concat_entries.append(silence_file)
+            with wave.open(pcm_file, "wb") as joined:
+                joined.setnchannels(1)
+                joined.setsampwidth(2)
+                joined.setframerate(PCM_RATE)
+                # Preserve the first consonant through the original 25ms
+                # processing trim and short fade-in in the phone filter.
+                joined.writeframesraw(b"\0" * (2 * round(0.040 * PCM_RATE)))
+                received = 0
+                for number, audio in enumerate(_render_segments(chunks, parallel), start=1):
+                    if number > total:
+                        raise RuntimeError("TTS returned extra segments")
+                    if number == 1 or time.monotonic() - last_progress >= PROGRESS_INTERVAL_SECONDS:
+                        logger.info("Google TTS: received segment %d/%d", number, total)
+                        last_progress = time.monotonic()
+                    _write_samples(joined, _trim_fragment_edges(_decode_fragment(audio)))
+                    if number < total:
+                        pause = _boundary_pause(chunks[number-1], number in paragraph_ends)
+                        joined.writeframesraw(b"\0" * (2 * round(pause * PCM_RATE)))
+                    received = number
+                if received != total:
+                    raise RuntimeError("TTS returned incomplete segment sequence")
             logger.info("Google TTS: completed %d/%d segments", total, total)
 
-        list_file = os.path.join(workdir, "concat.txt")
-        temp_files.append(list_file)
-        with open(list_file, "w", encoding="utf-8") as f:
-            for entry in concat_entries:
-                abs_path = os.path.abspath(entry).replace("'", "'\\''")
-                f.write(f"file '{abs_path}'\n")
-
         ffmpeg_command = [
-            "ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", list_file,
+            "ffmpeg", "-v", "error", "-y", "-i", pcm_file,
             "-filter:a", ("afade=t=in:st=0:d=0.03,apad=pad_dur=0.15,aresample=8000,aformat=sample_fmts=s16,"
                          "highpass=f=200:p=2,equalizer=f=265:t=q:w=1:g=-4,aformat=sample_fmts=s16,"
                          "afftdn=nr=4:nf=-54:tn=0:gs=5,equalizer=f=320:t=q:w=1.4:g=-1.3,"
@@ -507,11 +565,9 @@ def generate_structured_audio(text, output_file, workdir, *, parallel=False):
                          f"apad=pad_len=200,atempo={SPEECH_SPEED},aformat=sample_fmts=s16,"
                          "highpass=f=240:p=2,lowpass=f=3450:p=2,"
                          "agate=threshold=0.0025:ratio=1.8:attack=2:release=90:range=0.35"),
-            "-ar", "8000", "-ac", "1", "-vn", "-c:a", "pcm_s16le", output_file,
+            "-ar", "8000", "-ac", "1", "-vn", "-c:a", "pcm_s16le", encoded_file,
         ]
         with log_while_waiting("FFmpeg WAV encoding"):
-            if len(paragraph_ends) > 1:
-                ensure_silence_file(silence_file, LINE_PAUSE_SECONDS)
             try:
                 subprocess.run(
                     ffmpeg_command, check=True, stdout=subprocess.DEVNULL,
@@ -522,11 +578,15 @@ def generate_structured_audio(text, output_file, workdir, *, parallel=False):
             except subprocess.CalledProcessError as exc:
                 details = (exc.stderr or "").strip()[-400:]
                 raise RuntimeError(f"FFmpeg WAV encoding failed (exit {exc.returncode}): {details}") from None
-            soften_phone_audio(output_file)
-        return os.path.exists(output_file) and os.path.getsize(output_file) > 0
+            soften_phone_audio(encoded_file)
+            with wave.open(encoded_file, "rb") as verified:
+                if (verified.getnchannels(), verified.getsampwidth(), verified.getframerate()) != (1, 2, 8000) or not verified.getnframes():
+                    raise RuntimeError("Invalid Yemot audio format")
+            os.replace(encoded_file, output_file)
+        return True
     finally:
-        for tf in temp_files:
-            if os.path.exists(tf):
-                try: os.remove(tf)
-                except Exception: pass
-
+        for filename in (pcm_file, encoded_file):
+            try:
+                os.remove(filename)
+            except FileNotFoundError:
+                pass
