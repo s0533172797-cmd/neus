@@ -341,7 +341,15 @@ def read_listing(source):
                     raise requests.HTTPError(f"HTTP {response.status_code}", response=response)
                 iterator = c14_social_stories(response)
             else:
-                response = fetch(source, listing["url"], accept)
+                try:
+                    response = fetch(source, listing["url"], accept)
+                except (requests.Timeout, requests.ConnectionError):
+                    # A single-feed source otherwise loses the whole scanning
+                    # round on transient transport failure; retry once only.
+                    # HTTP access errors (403/429) are not retried here.
+                    if kind != "rss" or len(listings) != 1:
+                        raise
+                    response = fetch(source, listing["url"], accept)
                 parser = {"rss": rss_stories, "sitemap": sitemap_stories, "html": html_stories}[kind]
                 iterator = parser(source, response)
             for item in iterator:
@@ -381,7 +389,11 @@ def _body_text(markup, title, summary, *, identified_body=False):
         node.decompose()
     paragraphs = [plain_text(node) for node in doc.select("p")]
     if not paragraphs:
-        paragraphs = [clean(line) for line in doc.get_text(separator="\n").splitlines()]
+        # Inline markup (<strong>, <a>, <span>) is not a paragraph boundary.
+        # Preserve genuine block/br boundaries but speak inline phrases as one.
+        for block in doc.find_all(["br", "div", "section", "li", "blockquote", "article"]):
+            block.insert_after("\n")
+        paragraphs = [clean(line) for line in doc.get_text(separator=" ").splitlines()]
     title_only = clean(title).rstrip(" .?!:")
     summary_only = clean(summary).rstrip(" .?!:")
     paragraphs = [
